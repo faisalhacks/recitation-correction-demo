@@ -38,6 +38,20 @@ export type Mark = {
   type: MistakeType;
   note: string;
   at: string;
+  /**
+   * When the teacher tapped the word, as distinct from `at`, which is when
+   * they saved the mark. Undefined on seeded and pre-recording events.
+   */
+  tappedAt?: string;
+  /**
+   * How far into the turn's recording this word was marked, in milliseconds.
+   *
+   * Derived, never stored: it is `at` minus the moment capture started. Writing
+   * it onto the event would create a second copy of a fact the log already
+   * holds, and the two would drift the first time anything about the recording
+   * changed. Undefined when the turn was not recorded.
+   */
+  audioOffsetMs?: number;
 };
 
 export type CompletedTurn = {
@@ -54,6 +68,9 @@ export type CompletedTurn = {
   wordCount: number;
   /** True for the sample turns shipped in the seed, false for live ones. */
   seeded: boolean;
+  /** The clip in IndexedDB for this turn, when one was captured. */
+  recordingId?: string;
+  recordingDurationMs?: number;
 };
 
 export type ChatMessage = {
@@ -90,6 +107,41 @@ export type DerivedState = {
   speakingSeconds: Record<string, number>;
   /** Who has left. Their tiles are gone; their stats are not. */
   leftIds: string[];
+  /** Where the live turn's recording has got to. */
+  recording: RecordingState;
+  /**
+   * Whether the turn in progress already has a finished clip.
+   *
+   * `recording` resets to "off" after a successful stop, so it cannot answer
+   * this on its own — and the teacher's screen needs the difference between
+   * "not recorded yet" and "already recorded, ask again next turn". Folded here
+   * rather than recomputed from the raw log in a route, so there is one
+   * definition of it and the tests can hold it still.
+   */
+  recordedThisTurn: boolean;
+};
+
+/**
+ * The recording handshake, as one value the screens can switch on.
+ *
+ * The teacher asks and the student answers, so there is a real waiting state
+ * between the two — `requested`. And a refusal is not the same as a failure,
+ * so `denied` carries why: the teacher's screen can then say what actually
+ * happened rather than going quietly dead.
+ */
+export type RecordingState = {
+  status: "off" | "requested" | "recording" | "denied" | "failed";
+  studentId: string | null;
+  recordingId: string | null;
+  /** The zero point every mark's `audioOffsetMs` is measured from. */
+  startedAt: string | null;
+};
+
+const RECORDING_OFF: RecordingState = {
+  status: "off",
+  studentId: null,
+  recordingId: null,
+  startedAt: null,
 };
 
 const markKey = (surah: number, ayah: number, wordIndex: number): string =>
@@ -108,6 +160,10 @@ type OpenTurn = {
   startedAt: string;
   marks: Map<string, Mark>;
   seeded: boolean;
+  /** Set once capture starts, so the finished turn can point at its clip. */
+  recordingId: string | null;
+  recStartedAt: string | null;
+  recDurationMs: number | null;
 };
 
 export function deriveState(events: readonly DemoEvent[]): DerivedState {
@@ -118,6 +174,7 @@ export function deriveState(events: readonly DemoEvent[]): DerivedState {
   const chat: ChatMessage[] = [];
   const muted: Record<string, boolean> = {};
   const left = new Set<string>();
+  let recording: RecordingState = RECORDING_OFF;
 
   const closeTurn = (finishedAt: string) => {
     if (!open) return;
@@ -135,6 +192,8 @@ export function deriveState(events: readonly DemoEvent[]): DerivedState {
       ayahCount: countAyahs(range.surah, range.from, range.to),
       wordCount: countWords(range.surah, range.from, range.to),
       seeded: open.seeded,
+      recordingId: open.recordingId ?? undefined,
+      recordingDurationMs: open.recDurationMs ?? undefined,
     });
     if (entry) {
       entry.status = "done";
@@ -177,7 +236,12 @@ export function deriveState(events: readonly DemoEvent[]): DerivedState {
           startedAt: e.timestamp,
           marks: new Map(),
           seeded: e.id.startsWith("seed_"),
+          recordingId: null,
+          recStartedAt: null,
+          recDurationMs: null,
         };
+        // A new turn never inherits the previous turn's recording state.
+        recording = RECORDING_OFF;
         break;
       }
 
@@ -191,6 +255,19 @@ export function deriveState(events: readonly DemoEvent[]): DerivedState {
         if (!open || open.studentId !== e.studentId) break;
         const key = markKey(e.surah, e.ayah, e.wordIndex);
         if (e.action === "add") {
+          // The offset into the audio is the whole point of recording: it is
+          // what turns a list of mistakes into labelled training data.
+          //
+          // It is measured from `tappedAt`, not from the event's own timestamp.
+          // The teacher taps a word, then picks a mistake type, then maybe
+          // types a note, and only then is the event appended — so the event's
+          // timestamp can be many seconds after the word was heard. Using it
+          // would smear every label by however long the teacher deliberated.
+          // Older events have no `tappedAt`, so they fall back to it and are
+          // simply less precise.
+          const zero = open.recStartedAt;
+          const tapped = e.tappedAt ?? e.timestamp;
+          const offset = zero ? Date.parse(tapped) - Date.parse(zero) : NaN;
           open.marks.set(key, {
             surah: e.surah,
             ayah: e.ayah,
@@ -198,6 +275,9 @@ export function deriveState(events: readonly DemoEvent[]): DerivedState {
             type: e.type,
             note: e.note,
             at: e.timestamp,
+            tappedAt: e.tappedAt,
+            audioOffsetMs:
+              Number.isFinite(offset) && offset >= 0 ? offset : undefined,
           });
         } else {
           open.marks.delete(key);
@@ -223,6 +303,62 @@ export function deriveState(events: readonly DemoEvent[]): DerivedState {
 
       case "mic": {
         muted[e.who] = e.muted;
+        break;
+      }
+
+      case "rec_request": {
+        if (!open || open.studentId !== e.studentId) break;
+        recording = {
+          status: "requested",
+          studentId: e.studentId,
+          recordingId: null,
+          startedAt: null,
+        };
+        break;
+      }
+
+      case "rec_consent": {
+        if (!open || open.studentId !== e.studentId) break;
+        // A grant alone is not a recording: capture still has to start, and
+        // the browser can still refuse. The status waits for rec_start.
+        recording = e.granted
+          ? { ...recording, status: "requested" }
+          : {
+              status: "denied",
+              studentId: e.studentId,
+              recordingId: null,
+              startedAt: null,
+            };
+        break;
+      }
+
+      case "rec_start": {
+        if (!open || open.studentId !== e.studentId) break;
+        open.recordingId = e.recordingId;
+        open.recStartedAt = e.timestamp;
+        recording = {
+          status: "recording",
+          studentId: e.studentId,
+          recordingId: e.recordingId,
+          startedAt: e.timestamp,
+        };
+        break;
+      }
+
+      case "rec_stop": {
+        if (open && open.recordingId === e.recordingId) {
+          open.recDurationMs = e.durationMs;
+          // A capture that produced nothing usable must not leave the turn
+          // pointing at a clip that is not there.
+          if (e.outcome === "failed" || e.bytes === 0) {
+            open.recordingId = null;
+            open.recDurationMs = null;
+          }
+        }
+        recording =
+          e.outcome === "failed"
+            ? { ...RECORDING_OFF, status: "failed", studentId: e.studentId }
+            : RECORDING_OFF;
         break;
       }
 
@@ -267,6 +403,8 @@ export function deriveState(events: readonly DemoEvent[]): DerivedState {
     muted,
     speakingSeconds,
     leftIds: [...left],
+    recording: open ? recording : RECORDING_OFF,
+    recordedThisTurn: Boolean(open?.recordingId),
   };
 }
 

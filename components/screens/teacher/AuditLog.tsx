@@ -11,11 +11,24 @@
  * anything here; `events.length` is the only arithmetic on this screen.
  */
 
+import { useEffect, useState } from "react";
+
 import type { DemoEvent } from "@/lib/eventLog";
 import { MISTAKE_META, RECITATION_META, TEACHER_NAME } from "@/lib/eventLog";
 import { formatRangeShort } from "@/lib/quran";
 import { Button, Card, Chip, Dot, EmptyState } from "@/components/ui/primitives";
 import { t } from "@/lib/i18n";
+import {
+  bundleFilename,
+  buildBundle,
+  buildManifest,
+  type AudioInfo,
+} from "@/lib/labelExport";
+import {
+  formatBytes,
+  readRecording,
+  recordingStats,
+} from "@/lib/recordings";
 
 // Local rather than part of the `t` table: these name internal log *event
 // kinds* (the discriminator on DemoEvent), not product copy, so they don't
@@ -29,6 +42,10 @@ const KIND_LABEL: Record<DemoEvent["kind"], string> = {
   break: "استراحة",
   chat: "رسالة",
   mic: "الميكروفون",
+  rec_request: "طلب تسجيل صوتي",
+  rec_consent: "ردّ على طلب التسجيل الصوتي",
+  rec_start: "بدء التسجيل الصوتي",
+  rec_stop: "توقّف التسجيل الصوتي",
   leave: "مغادرة",
 };
 
@@ -150,9 +167,68 @@ function EventDetails({ event }: { event: DemoEvent }) {
         </div>
       );
 
+    // A refusal and an acceptance look equally neutral on purpose, and neither
+    // carries a reason: the log has none to show (see RecDenial in eventLog),
+    // and nothing is inferred from the neighbouring events.
+    case "rec_consent":
+      return (
+        <div className="flex flex-wrap items-center gap-2 text-[13px] text-fg">
+          <Chip tone="neutral">
+            {event.granted ? t.audit.recWithConsentChip : t.audit.recNotRecordedChip}
+          </Chip>
+        </div>
+      );
+
+    case "rec_start":
+      return (
+        <div className="flex flex-wrap items-center gap-2 text-[13px] text-fg min-w-0">
+          {/* An internal id, not Arabic text — isolate it. */}
+          <span dir="ltr" className="font-mono text-[12px] break-all">
+            {event.recordingId}
+          </span>
+        </div>
+      );
+
+    case "rec_stop":
+      return (
+        <div className="flex flex-wrap items-center gap-2 text-[13px] text-fg min-w-0">
+          {event.outcome === "revoked" ? (
+            <Chip tone="neutral">{t.audit.recStopStudentSideChip}</Chip>
+          ) : null}
+          <span dir="ltr" className="font-mono text-[12px]">
+            {formatDuration(event.durationMs)}
+          </span>
+          <span className="text-dim">{formatBytes(event.bytes)}</span>
+        </div>
+      );
+
     default:
       return null;
   }
+}
+
+/** m:ss, Western digits, for a recording's length. */
+function formatDuration(ms: number): string {
+  const total = Math.max(0, Math.round(ms / 1000));
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
+
+function mimeFromLog(events: DemoEvent[], recordingId: string): string {
+  for (const e of events) {
+    if (e.kind === "rec_stop" && e.recordingId === recordingId) return e.mimeType;
+  }
+  return "application/octet-stream";
+}
+
+/** Every recording the log names, in first-seen order. */
+function recordingIdsIn(events: DemoEvent[]): string[] {
+  const ids = new Set<string>();
+  for (const e of events) {
+    if (e.kind === "rec_start" || e.kind === "rec_stop") ids.add(e.recordingId);
+  }
+  return [...ids];
 }
 
 export function AuditLog({
@@ -168,6 +244,65 @@ export function AuditLog({
   // The prop is oldest-first (append order); copy before reversing so the
   // caller's array — the actual log — is never mutated.
   const newestFirst = [...events].reverse();
+
+  // null = not probed yet. The button stays disabled until we know, but only
+  // a known "nothing here" shows the reason.
+  const [anyAudio, setAnyAudio] = useState<boolean | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  // A string key, so the probe reruns when the set of recordings changes and
+  // not on every new array identity.
+  const idsKey = recordingIdsIn(events).join("\n");
+  useEffect(() => {
+    let cancelled = false;
+    const ids = idsKey === "" ? [] : idsKey.split("\n");
+    void (async () => {
+      // Any one recording with bytes is enough; evicted ones do not disable
+      // the export because their labels are still data.
+      let found = false;
+      for (const id of ids) {
+        const stats = await recordingStats(id);
+        if (stats && stats.bytes > 0) {
+          found = true;
+          break;
+        }
+      }
+      if (!cancelled) setAnyAudio(found);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [idsKey]);
+
+  async function exportBundle() {
+    setBusy(true);
+    try {
+      const audio = new Map<string, AudioInfo>();
+      const audioFiles = new Map<string, Uint8Array>();
+      for (const id of recordingIdsIn(events)) {
+        const rec = await readRecording(id);
+        if (rec) {
+          audioFiles.set(id, rec.data);
+          // Storage holds bytes only, so the container type is taken from
+          // the rec_stop event that described this recording.
+          audio.set(id, { bytes: rec.bytes, mimeType: mimeFromLog(events, id), available: true });
+        } else {
+          audio.set(id, { bytes: 0, mimeType: mimeFromLog(events, id), available: false });
+        }
+      }
+      const manifest = buildManifest(events, audio);
+      const zip = buildBundle(events, audioFiles, manifest);
+      const blob = new Blob([zip as BlobPart], { type: "application/zip" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = bundleFilename();
+      a.click();
+      URL.revokeObjectURL(url);
+    } finally {
+      setBusy(false);
+    }
+  }
 
   return (
     <div className="flex flex-col h-full">
@@ -188,6 +323,9 @@ export function AuditLog({
       <p className="px-4 pb-3 text-[13px] text-dim leading-relaxed shrink-0">
         {t.audit.description}
       </p>
+      <p className="px-4 pb-3 text-[13px] text-dim leading-relaxed shrink-0">
+        {t.audit.recordingNote}
+      </p>
 
       <div className="flex-1 overflow-y-auto scroll-area px-4 pb-4 min-h-0">
         {newestFirst.length > 0 ? (
@@ -203,9 +341,18 @@ export function AuditLog({
         )}
       </div>
 
-      <div className="px-4 pb-4 pt-1 shrink-0">
+      <div className="px-4 pb-4 pt-1 shrink-0 flex flex-col gap-2">
         <Button full onClick={onExport}>
           {t.audit.exportLabeledData}
+        </Button>
+        <Button
+          full
+          variant="secondary"
+          onClick={() => void exportBundle()}
+          disabled={busy || anyAudio === null}
+          disabledReason={anyAudio === false ? t.audit.reasonNoRecordings : undefined}
+        >
+          {busy ? t.audit.exportBundleBusy : t.audit.exportBundle}
         </Button>
       </div>
     </div>

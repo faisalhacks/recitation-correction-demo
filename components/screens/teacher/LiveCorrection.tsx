@@ -7,18 +7,28 @@
  * content — no <PhoneFrame> and no overlay positioning here.
  *
  * Every count and highlight is derived from `marks`; nothing here is
- * hardcoded. No mic or voice-note control anywhere (BUILD_BRIEF.md §2c).
+ * hardcoded. There is no microphone on this screen and no voice-note control.
+ * The one audio control is the record request on the student card
+ * (BUILD_BRIEF.md §19): the teacher asks, the student's device consents and
+ * captures, and this screen only reflects the shared `recording` state. The
+ * teacher cannot hear the recitation from here, and the status line says so.
  */
 
 import { useState } from "react";
 import type { AyahRange, MistakeType, RecitationType } from "@/lib/eventLog";
-import { MISTAKE_META, MISTAKE_TYPES, RECITATION_META } from "@/lib/eventLog";
+import {
+  LIVE_STUDENT_ID,
+  MISTAKE_META,
+  MISTAKE_TYPES,
+  RECITATION_META,
+} from "@/lib/eventLog";
+import type { RecordingState } from "@/lib/state";
 import { formatRangeShort, getSurahMeta, getWordText } from "@/lib/quran";
 import { AyahText, MistakeLegend } from "@/components/quran/AyahText";
 import { Avatar, Button, Card, Chip, Dot } from "@/components/ui/primitives";
 import { Sheet } from "@/components/ui/Sheet";
 import { formatDuration, useElapsed } from "@/hooks/useElapsed";
-import { t } from "@/lib/i18n";
+import { fmtCallTime, t } from "@/lib/i18n";
 
 export type LiveMark = {
   surah: number;
@@ -27,12 +37,20 @@ export type LiveMark = {
   wordIndex: number;
   type: MistakeType;
   note: string;
+  /** ISO. When the word was tapped, not when the sheet was saved. */
+  tappedAt?: string;
 };
 
 type TappedWord = {
   surah: number;
   ayah: number;
   wordIndex: number;
+  /**
+   * Captured at the tap. The audio offset of a label is measured from the
+   * moment the teacher heard the word; saving happens seconds later, after a
+   * type is chosen and a note typed, and would put every label late.
+   */
+  tappedAt: string;
 };
 
 export function LiveCorrection({
@@ -41,6 +59,11 @@ export function LiveCorrection({
   recType,
   marks,
   startedAt,
+  activeStudentId,
+  recording,
+  recordedThisTurn,
+  onRequestRecording,
+  onStopRecording,
   onAddMark,
   onRemoveMark,
   onChangeRange,
@@ -52,6 +75,17 @@ export function LiveCorrection({
   recType: RecitationType;
   marks: LiveMark[];
   startedAt: string | null;
+  /** Who holds the floor; null when nobody does. */
+  activeStudentId: string | null;
+  recording: RecordingState;
+  /**
+   * True once a recording for the live turn has finished with usable audio.
+   * The shared state returns to "off" after a stop, so it cannot say this
+   * itself.
+   */
+  recordedThisTurn: boolean;
+  onRequestRecording: () => void;
+  onStopRecording: () => void;
   onAddMark: (mark: LiveMark) => void;
   onRemoveMark: (surah: number, ayah: number, wordIndex: number) => void;
   onChangeRange: () => void;
@@ -59,6 +93,11 @@ export function LiveCorrection({
   onClose: () => void;
 }) {
   const elapsed = useElapsed(startedAt);
+  // Zero point of the audio, not of the turn: the two differ by however long
+  // the student took to answer the request.
+  const recElapsed = useElapsed(
+    recording.status === "recording" ? recording.startedAt : null,
+  );
 
   const [tapped, setTapped] = useState<TappedWord | null>(null);
   const [selectedType, setSelectedType] = useState<MistakeType>(
@@ -88,13 +127,47 @@ export function LiveCorrection({
     ? getWordText(tapped.surah, tapped.ayah, tapped.wordIndex)
     : null;
 
+  // Why the start button cannot act, in priority order. Only the live student
+  // has a device in this demo, so a seeded student can never be recorded.
+  const startBlockedReason =
+    activeStudentId === null
+      ? t.recording.reasonNobodyReciting
+      : activeStudentId !== LIVE_STUDENT_ID
+        ? t.recording.reasonSeededStudent
+        : recordedThisTurn
+          ? t.recording.reasonAlreadyRecorded
+          : null;
+
+  // One line per state. "denied" is deliberately a single neutral sentence:
+  // whether the student declined or the browser blocked the microphone is kept
+  // out of the shared log, and this screen must not guess it back.
+  let recordingLine: string | null = null;
+  switch (recording.status) {
+    case "off":
+      recordingLine = recordedThisTurn
+        ? t.recording.teacherDone
+        : startBlockedReason ?? t.recording.teacherAskHint;
+      break;
+    case "recording":
+      recordingLine = t.recording.teacherNoLiveAudio;
+      break;
+    case "denied":
+      recordingLine = t.recording.teacherNotRecorded;
+      break;
+    case "failed":
+      recordingLine = t.recording.teacherStoppedStudentSide;
+      break;
+    case "requested":
+      break;
+  }
+
   function handleWordTap(surah: number, ayah: number, wordIndex: number) {
     const existing = marks.find(
       (m) => m.surah === surah && m.ayah === ayah && m.wordIndex === wordIndex,
     );
     setSelectedType(existing?.type ?? MISTAKE_TYPES[0]);
     setNote(existing?.note ?? "");
-    setTapped({ surah, ayah, wordIndex });
+    setTapped({ surah, ayah, wordIndex, tappedAt: new Date().toISOString() });
   }
 
   function closeSheet() {
@@ -109,6 +182,9 @@ export function LiveCorrection({
       wordIndex: tapped.wordIndex,
       type: selectedType,
       note: note.trim(),
+      // Re-opening an existing mark is an edit; the original tap stays the
+      // timestamp, so no fresh one is sent for it.
+      tappedAt: existingMark ? undefined : tapped.tappedAt,
     });
     setTapped(null);
   }
@@ -161,7 +237,57 @@ export function LiveCorrection({
           </p>
           <p className="text-xs text-green-bright">{t.correction.recitingNow}</p>
         </div>
+        <div className="shrink-0 max-w-[48%] flex flex-col items-end gap-1.5">
+          {recording.status === "requested" ? (
+            // A status, not a button: there is nothing for the teacher to press
+            // while the student's device is deciding.
+            <span
+              role="status"
+              className="text-xs text-muted text-end leading-snug"
+            >
+              {t.recording.teacherPending}
+            </span>
+          ) : recording.status === "recording" ? (
+            <>
+              <Chip tone="danger">
+                <span aria-hidden className="w-1.5 h-1.5 rounded-sm bg-current" />
+                {t.recording.teacherChip}
+                <span dir="ltr" className="tabular-nums">
+                  {fmtCallTime(recElapsed)}
+                </span>
+              </Chip>
+              <Button
+                variant="secondary"
+                className="min-h-10 px-3 text-[13px] leading-tight"
+                onClick={onStopRecording}
+              >
+                {t.recording.teacherStop}
+              </Button>
+            </>
+          ) : (
+            <Button
+              variant="secondary"
+              className="min-h-10 px-3 text-[13px] leading-tight"
+              onClick={onRequestRecording}
+              aria-label={
+                startBlockedReason === null && recording.status !== "denied"
+                  ? t.recording.teacherStartAria(studentName)
+                  : undefined
+              }
+              disabledReason={
+                recording.status === "denied"
+                  ? t.recording.reasonDeclinedThisTurn
+                  : (startBlockedReason ?? undefined)
+              }
+            >
+              {t.recording.teacherStart}
+            </Button>
+          )}
+        </div>
       </Card>
+      {recordingLine ? (
+        <p className="px-4 pt-2 text-xs text-dim shrink-0">{recordingLine}</p>
+      ) : null}
 
       <div className="px-4 pt-3.5 flex flex-wrap items-center gap-2 shrink-0">
         <span className="text-sm font-medium text-fg">{surahName}</span>

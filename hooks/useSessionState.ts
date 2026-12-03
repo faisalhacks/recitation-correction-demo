@@ -24,6 +24,8 @@ import {
   type AyahRange,
   type DemoEvent,
   type MistakeType,
+  type RecDenial,
+  type RecOutcome,
   type RecitationType,
   LIVE_STUDENT_ID,
   TEACHER_NAME,
@@ -44,6 +46,7 @@ import {
   type Mark,
   type ProgressStats,
   type QueueEntry,
+  type RecordingState,
   computeProgress,
   deriveState,
   findEntry,
@@ -51,6 +54,7 @@ import {
   queuePosition,
 } from "@/lib/state";
 import { buildSeedEvents } from "@/lib/seed";
+import { clearClips } from "@/lib/recordings";
 
 export type Role = "student" | "teacher";
 
@@ -61,6 +65,8 @@ export type NewMark = {
   wordIndex: number;
   type: MistakeType;
   note: string;
+  /** ISO, captured when the word was tapped rather than when this was saved. */
+  tappedAt?: string;
 };
 
 export type SessionState = {
@@ -91,6 +97,18 @@ export type SessionState = {
   leftIds: string[];
   /** True when this tab's own microphone is open. */
   micOpen: boolean;
+
+  // --- recording -----------------------------------------------------------
+  /**
+   * Where the recording handshake has got to for the live turn.
+   *
+   * Shared through the log because it spans two tabs: the teacher asks, the
+   * student's device answers and captures. Both screens read the same value,
+   * so neither can show a state the other does not agree with.
+   */
+  recording: RecordingState;
+  /** True once the live turn has a finished clip. */
+  recordedThisTurn: boolean;
 
   // --- the live student's own view ----------------------------------------
   myEntry: QueueEntry | null;
@@ -128,6 +146,34 @@ export type SessionState = {
   setMic: (open: boolean) => void;
   /** Leaves the room. The tile goes; the turns and stats stay. */
   leaveRoom: () => void;
+
+  /** Teacher: ask the reciting student's device to record. */
+  requestRecording: () => void;
+  /** Teacher: stop a recording in progress. */
+  stopRecording: () => void;
+  /**
+   * Student: answer the request.
+   *
+   * `reason` says what actually happened — the student declined, the browser
+   * blocked the microphone, the device has none — and it is used by the
+   * student's own screen to tell them what to do next. It is deliberately NOT
+   * written to the log. See `RecDenial` in lib/eventLog.ts for why: the teacher
+   * reads the whole log, and a child's hesitation at a browser prompt is not
+   * theirs to see. Do not add it to the event.
+   */
+  answerRecording: (granted: boolean, reason?: RecDenial) => void;
+  /** Student's device: capture has actually begun. */
+  noteRecordingStarted: (recordingId: string) => void;
+  /** Student's device: capture ended, with what it produced. */
+  noteRecordingStopped: (
+    recordingId: string,
+    facts: {
+      durationMs: number;
+      bytes: number;
+      mimeType: string;
+      outcome: RecOutcome;
+    },
+  ) => void;
   resetDemo: () => void;
   /** Downloads the whole log as JSON. */
   exportJSON: () => void;
@@ -145,6 +191,13 @@ const EMPTY: DerivedState = {
   muted: {},
   speakingSeconds: {},
   leftIds: [],
+  recording: {
+    status: "off",
+    studentId: null,
+    recordingId: null,
+    startedAt: null,
+  },
+  recordedThisTurn: false,
 };
 
 /** Stable snapshots for the mounted flag — see `ready` below. */
@@ -236,10 +289,19 @@ export function useSessionState(role: Role): SessionState {
           type: mark.type,
           note: mark.note,
           action: "add",
+          // An edit to an existing mark keeps the original tap: the moment the
+          // word was heard has not changed just because the note was reworded.
+          tappedAt:
+            derived.liveMarks.find(
+              (m) =>
+                m.surah === mark.surah &&
+                m.ayah === mark.ayah &&
+                m.wordIndex === mark.wordIndex,
+            )?.tappedAt ?? mark.tappedAt,
         }),
       ]);
     },
-    [commit, derived.activeStudentId],
+    [commit, derived.activeStudentId, derived.liveMarks],
   );
 
   const removeMark = useCallback(
@@ -263,6 +325,7 @@ export function useSessionState(role: Role): SessionState {
           type: existing.type,
           note: existing.note,
           action: "remove",
+          tappedAt: existing.tappedAt,
         }),
       ]);
     },
@@ -305,8 +368,96 @@ export function useSessionState(role: Role): SessionState {
     commit([makeEvent({ kind: "leave", studentId: LIVE_STUDENT_ID })]);
   }, [commit, role]);
 
+  /* --- recording ---------------------------------------------------------- */
+
+  const requestRecording = useCallback(() => {
+    // Only the teacher asks, and only while someone is actually reciting.
+    if (role !== "teacher") return;
+    const studentId = derived.activeStudentId;
+    if (!studentId) return;
+    commit([makeEvent({ kind: "rec_request", studentId })]);
+  }, [commit, derived.activeStudentId, role]);
+
+  const stopRecording = useCallback(() => {
+    const { status, studentId, recordingId, startedAt } = derived.recording;
+    if (status !== "recording" || !studentId || !recordingId) return;
+    // The teacher can call time on a recording, but the bytes are on the
+    // student's device, so the teacher's tab cannot report their size. The
+    // student's tab writes the real measurements when its recorder stops; this
+    // event is what tells it to. Duration is the one fact both tabs can agree
+    // on, because it comes from the clock rather than the file.
+    const durationMs = startedAt ? Date.now() - Date.parse(startedAt) : 0;
+    commit([
+      makeEvent({
+        kind: "rec_stop",
+        studentId,
+        recordingId,
+        durationMs: Math.max(0, durationMs),
+        bytes: 0,
+        mimeType: "",
+        outcome: "ok",
+      }),
+    ]);
+  }, [commit, derived.recording]);
+
+  const answerRecording = useCallback(
+    (granted: boolean, _reason?: RecDenial) => {
+      // The answer belongs to the person being recorded, nobody else.
+      if (role !== "student") return;
+      // Deliberately dropped rather than logged. The teacher gets one neutral
+      // outcome; the caller keeps the detail for the student's own screen. The
+      // parameter stays in the signature so the refusal path has one obvious
+      // place to say what happened — and one obvious place to see it stop.
+      void _reason;
+      commit([
+        makeEvent({
+          kind: "rec_consent",
+          studentId: LIVE_STUDENT_ID,
+          granted,
+        }),
+      ]);
+    },
+    [commit, role],
+  );
+
+  const noteRecordingStarted = useCallback(
+    (recordingId: string) => {
+      if (role !== "student") return;
+      commit([
+        makeEvent({ kind: "rec_start", studentId: LIVE_STUDENT_ID, recordingId }),
+      ]);
+    },
+    [commit, role],
+  );
+
+  const noteRecordingStopped = useCallback(
+    (
+      recordingId: string,
+      facts: {
+        durationMs: number;
+        bytes: number;
+        mimeType: string;
+        outcome: RecOutcome;
+      },
+    ) => {
+      if (role !== "student") return;
+      commit([
+        makeEvent({
+          kind: "rec_stop",
+          studentId: LIVE_STUDENT_ID,
+          recordingId,
+          ...facts,
+        }),
+      ]);
+    },
+    [commit, role],
+  );
+
   const resetDemo = useCallback(() => {
     replaceLog(buildSeedEvents());
+    // The audio goes when the log does. Leaving clips behind would orphan
+    // megabytes in IndexedDB that no screen can reach or delete.
+    void clearClips();
   }, []);
 
   const exportJSON = useCallback(() => {
@@ -368,6 +519,8 @@ export function useSessionState(role: Role): SessionState {
     speakingSeconds: derived.speakingSeconds,
     leftIds: derived.leftIds,
     micOpen: derived.muted[meId] === false,
+    recording: derived.recording,
+    recordedThisTurn: derived.recordedThisTurn,
 
     myEntry,
     myPosition,
@@ -387,6 +540,11 @@ export function useSessionState(role: Role): SessionState {
     sendChat,
     setMic,
     leaveRoom,
+    requestRecording,
+    stopRecording,
+    answerRecording,
+    noteRecordingStarted,
+    noteRecordingStopped,
     resetDemo,
     exportJSON,
   };
