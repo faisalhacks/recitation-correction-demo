@@ -8,10 +8,11 @@
     "start": "next start",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
-    "test": "tsx tests/derive.test.ts && tsx tests/meeting.test.ts && tsx tests/export.test.ts"
+    "test": "tsx tests/derive.test.ts && tsx tests/meeting.test.ts && tsx tests/export.test.ts && tsx tests/recording.test.ts && tsx tests/labelExport.test.ts"
   },
   "dependencies": {
-    "next": "16.4.0",
+    "fflate": "^0.8.3",
+    "next": "^16.5.0",
     "react": "19.3.0",
     "react-dom": "19.3.0"
   },

@@ -97,6 +97,16 @@ export type MarkEvent = EventBase & {
   type: MistakeType;
   note: string;
   action: "add" | "remove";
+  /**
+   * When the teacher tapped the word, which is not when this event was made.
+   *
+   * Tapping a word opens the mistake sheet; the event is appended once a type
+   * is chosen and any note typed. That gap is seconds, and it is the whole
+   * difference between a label that points at the right moment of the audio and
+   * one that points at the teacher finishing their sentence. Optional because
+   * seeded history and every event written before recording existed have none.
+   */
+  tappedAt?: string;
 };
 
 export type QueueJoinEvent = EventBase & {
@@ -137,6 +147,56 @@ export type MicEvent = Envelope & {
   muted: boolean;
 };
 
+/**
+ * Recording, as four events rather than one flag.
+ *
+ * The teacher asks, the student answers, capture starts, capture stops. Each
+ * step is its own line in the log because this is exactly the sequence anyone
+ * reviewing the demo will want to audit: who asked, whether the student agreed,
+ * and what was actually captured. A single "isRecording" boolean would answer
+ * none of those questions afterwards.
+ *
+ * None of these carry audio. The bytes live in IndexedDB (lib/recordings.ts);
+ * what travels here is an id and a measurement.
+ */
+export type RecRequestEvent = EventBase & { kind: "rec_request" };
+
+/**
+ * Why a request did not become a recording — and deliberately NOT part of any
+ * event.
+ *
+ * The audit log shows the teacher every line of the log. If a refusal carried
+ * its reason, the teacher would learn whether the student chose not to be
+ * recorded or whether their browser blocked the microphone, and a child who
+ * agrees on screen and then hesitates at the browser prompt would be exposed to
+ * the adult who asked. The teacher sees one outcome: not recorded. The reason
+ * stays on the student's own device, in local component state, where it is used
+ * to tell *them* what to do next.
+ */
+export type RecDenial = "declined" | "permission" | "unsupported" | "no-device";
+
+export type RecConsentEvent = EventBase & {
+  kind: "rec_consent";
+  granted: boolean;
+};
+
+export type RecStartEvent = EventBase & {
+  kind: "rec_start";
+  recordingId: string;
+};
+
+/** How a capture ended. `revoked` means the student stopped it themselves. */
+export type RecOutcome = "ok" | "failed" | "revoked";
+
+export type RecStopEvent = EventBase & {
+  kind: "rec_stop";
+  recordingId: string;
+  durationMs: number;
+  bytes: number;
+  mimeType: string;
+  outcome: RecOutcome;
+};
+
 /** Someone leaves the room. Their tile goes; their completed turns and their
  *  speaking time stay, because the stats list keeps people who have left. */
 export type LeaveEvent = EventBase & { kind: "leave" };
@@ -150,7 +210,11 @@ export type DemoEvent =
   | BreakEvent
   | ChatEvent
   | MicEvent
-  | LeaveEvent;
+  | LeaveEvent
+  | RecRequestEvent
+  | RecConsentEvent
+  | RecStartEvent
+  | RecStopEvent;
 
 /* -------------------------------------------------------------------------- */
 /* ids                                                                         */
@@ -192,7 +256,11 @@ export type EventDraft =
   | DraftOf<BreakEvent>
   | DraftOf<ChatEvent>
   | DraftOf<MicEvent>
-  | DraftOf<LeaveEvent>;
+  | DraftOf<LeaveEvent>
+  | DraftOf<RecRequestEvent>
+  | DraftOf<RecConsentEvent>
+  | DraftOf<RecStartEvent>
+  | DraftOf<RecStopEvent>;
 
 /** Stamp a draft with the envelope fields, keeping its specific event type. */
 export function makeEvent<D extends EventDraft>(

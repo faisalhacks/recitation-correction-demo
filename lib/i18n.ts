@@ -177,8 +177,17 @@ export const t = {
     moderator: "مشرف",
     you: "أنت",
 
-    /** Said plainly rather than hidden: nothing here carries real audio. */
-    noMediaNote: "لا يوجد صوت أو فيديو في هذا العرض التجريبي.",
+    /**
+     * Reworded once a real microphone could open.
+     *
+     * Every use of this line is about the cloned audio-output and call-quality
+     * controls, so what it needs to say is that nothing travels *between*
+     * participants — which is still true. The old wording said there was no
+     * audio at all, and that stopped being true on the student's own device the
+     * moment recording existed.
+     */
+    noMediaNote:
+      "لا ينتقل صوت أو فيديو بين المشاركين في هذا العرض التجريبي.",
   },
 
   landing: {
@@ -313,12 +322,167 @@ export const t = {
     noEventsTitle: "لا توجد أحداث بعد",
     noEventsBody: "ستظهر هنا إجراءات الأستاذ فور حدوثها.",
     exportLabeledData: "تصدير البيانات المُصنَّفة",
+    exportBundle: "تصدير البيانات مع الصوت (zip)",
+    exportBundleBusy: "يُجمَع الملف…",
+    reasonNoRecordings: "لا توجد تسجيلات صوتية على هذا الجهاز.",
+    recordingNote:
+      "يحفظ هذا السجلّ وقت طلب التسجيل الصوتي وبدئه وتوقّفه فقط. الصوت نفسه لا يدخل السجلّ، ويبقى في مخزن منفصل على الجهاز.",
+    recWithConsentChip: "بموافقة الطالب",
+    recNotRecordedChip: "دون تسجيل",
+    recStopStudentSideChip: "من جهة الطالب",
     removedChip: "أُزيلت",
     addedChip: "أُضيفت",
     changedBy: (who: string) => `غيّره ${who}`,
     theStudent: "الطالب",
     breakOnChip: "بدء الاستراحة",
     breakOffChip: "إنهاء الاستراحة",
+  },
+
+  /**
+   * Voice recording of a turn.
+   *
+   * «تسجيل» already means marking a mistake everywhere else in this app
+   * («تسجيل خطأ», «الكلمات المسجَّلة»), so audio is always «تسجيل صوتي» or
+   * «تسجيل التلاوة» and never the bare word. Two different features called the
+   * same thing in the same screen would be worse than a clumsy phrase.
+   */
+  recording: {
+    /* --- the teacher's side ------------------------------------------------ */
+    teacherStart: "تسجيل صوتي",
+    teacherStartAria: (name: string) => `طلب تسجيل تلاوة ${name} صوتيًا`,
+    teacherAskHint: "يظهر الطلب على شاشة الطالب، ولا يبدأ التسجيل إلا بموافقته.",
+    teacherPending: "بانتظار ردّ الطالب",
+    teacherStop: "إيقاف التسجيل الصوتي",
+    teacherDone: "اكتمل التسجيل الصوتي",
+    /** One neutral line for every refusal. It never says why — see RecDenial. */
+    teacherNotRecorded: "لن يُسجَّل هذا الدور صوتيًا.",
+    teacherStoppedStudentSide: "توقّف التسجيل الصوتي من جهة الطالب.",
+    teacherNoLiveAudio: "لا تسمع التلاوة من هذه الشاشة؛ التسجيل يجري على جهاز الطالب.",
+    teacherChip: "تسجيل صوتي",
+
+    /* --- disabled reasons -------------------------------------------------- */
+    reasonSeededStudent: "هذا طالب تجريبي لا جهاز له، فلا يمكن تسجيل تلاوته.",
+    reasonDeclinedThisTurn: "لن يُسجَّل هذا الدور صوتيًا. يمكنك الطلب مع الدور القادم.",
+    reasonAlreadyRecorded: "اكتمل التسجيل الصوتي لهذا الدور. يبدأ تسجيل جديد مع الدور القادم.",
+    reasonNobodyReciting: "لا أحد يتلو الآن.",
+
+    /* --- the student's consent prompt -------------------------------------- */
+    consentTitle: "تسجيل تلاوتك",
+    consentBody:
+      "يطلب الأستاذ تسجيل تلاوتك صوتيًا في هذا الدور، لتستمع بعده إلى مواضع الملاحظات.",
+    consentPointDevice: "يُحفظ التسجيل على هذا الجهاز، ولا يُرسَل إلى أي خادم.",
+    /**
+     * The export bundles the audio with the marks, and the teacher is the one
+     * who exports. Saying the recording never reaches them would be false, and
+     * a consent screen that misstates where a child's voice can go is worse
+     * than no consent screen at all.
+     */
+    consentPointExport: "يمكن للأستاذ تصديره مع ملاحظاته لتطوير هذه الأداة.",
+    consentPointStop: "توقفه متى شئت بضغطة واحدة.",
+    consentPointDelete: "تحذفه متى شئت بعد انتهاء الدور.",
+    consentYourChoice: "الأمر لك. دورك يمضي كما هو، وافقت أم لم توافق.",
+    consentAccept: "أوافق على التسجيل",
+    consentDecline: "لا أرغب",
+    consentPendingCard: "طلب الأستاذ تسجيل تلاوتك صوتيًا",
+    declinedAck: "لن يُسجَّل هذا الدور صوتيًا. واصل تلاوتك.",
+    changedMyMind: "غيّرت رأيي، أوافق على التسجيل",
+
+    /* --- the browser's microphone permission -------------------------------- */
+    micBlockedTitle: "الميكروفون غير مسموح به",
+    micBlockedBody:
+      "لم يبدأ التسجيل لأن المتصفح منع الميكروفون. للسماح به: اضغط أيقونة القفل بجانب عنوان الصفحة، واختر السماح بالميكروفون، ثم أعد المحاولة.",
+    micRetry: "إعادة المحاولة",
+    micContinueWithout: "المتابعة دون تسجيل",
+    unsupportedTitle: "هذا المتصفح لا يسجّل الصوت",
+    unsupportedBody:
+      "طلب الأستاذ تسجيل تلاوتك صوتيًا، لكن هذا المتصفح لا يدعم التسجيل. يمضي دورك دون تسجيل.",
+    noDeviceTitle: "لا يوجد ميكروفون",
+    noDeviceBody: "لم يُعثر على ميكروفون في هذا الجهاز، فيمضي دورك دون تسجيل صوتي.",
+
+    /* --- the live indicator, both screens ---------------------------------- */
+    barStudent: "يجري تسجيل تلاوتك",
+    barTeacher: (name: string) => `يجري تسجيل تلاوة ${name}`,
+    barPausedStudent: "التسجيل متوقف، ميكروفونك مكتوم",
+    barPausedTeacher: "التسجيل متوقف، ميكروفون الطالب مكتوم",
+    barStop: "إيقاف",
+    barStopAria: "إيقاف التسجيل الصوتي",
+    barElapsedAria: (duration: string) => `مدة التسجيل الصوتي: ${duration}`,
+    announceStarted: "بدأ التسجيل الصوتي",
+    announceStopped: "توقّف التسجيل الصوتي",
+
+    /* --- after a stop ------------------------------------------------------- */
+    stoppedTitle: "أُوقف التسجيل الصوتي",
+    stoppedBody: "ماذا تفعل بما سُجِّل حتى الآن؟ هو على هذا الجهاز وحده.",
+    stoppedKeep: "الاحتفاظ به",
+    stoppedDelete: "حذفه",
+    interruptedTitle: "انقطع التسجيل الصوتي",
+    interruptedBody:
+      "توقّف الميكروفون عن العمل أثناء التلاوة. ما سُجِّل قبل الانقطاع محفوظ على هذا الجهاز، وتجده في ملخّص الدور.",
+    storageFullTitle: "امتلأت مساحة التخزين",
+    storageFullBody:
+      "توقّف التسجيل لأن مساحة هذا الجهاز لم تعد تكفي. ما سُجِّل قبل ذلك محفوظ. احذف تسجيلات صوتية سابقة من ملخّصات أدوارك لتفسح مكانًا.",
+  },
+
+  /** Listening back on the summary. */
+  playback: {
+    title: "تسجيل التلاوة",
+    play: "تشغيل",
+    pause: "إيقاف مؤقت",
+    seekAria: "موضع التشغيل",
+    positionAria: (current: string, total: string) => `${current} من ${total}`,
+    listenAtMark: "استماع",
+    listenAtMarkAria: (time: string) =>
+      `استمع إلى تلاوتك عند هذه الملاحظة، الدقيقة ${time}`,
+    nowPlaying: "يُشغَّل الآن",
+    howItWorks:
+      "اضغط «استماع» بجانب أي ملاحظة لتسمع تلاوتك عندها. يبدأ المقطع قبلها بثوانٍ قليلة.",
+    /**
+     * The offset is when the teacher tapped the word, and they tap after
+     * hearing it. Claiming the positions are exact would oversell the one
+     * number this whole feature produces.
+     */
+    approximate: "المواضع تقريبية، وتُحسب من لحظة تدوين الأستاذ للملاحظة.",
+    marksWithAudio: (n: number) =>
+      n === 0
+        ? "لا ملاحظات داخل مدة التسجيل."
+        : `داخل مدة التسجيل: ${plural(n, MARKS)}`,
+    markOutsideRecording: "خارج مدة التسجيل",
+
+    privacy: "هذا التسجيل محفوظ على هذا الجهاز، ولم يُرسَل إلى أي خادم.",
+    privacySharedDevice:
+      "كل من يستخدم هذا المتصفح على هذا الجهاز يستطيع الاستماع إليه.",
+    privacyExport: "يمكن للأستاذ تصديره مع الملاحظات لتطوير الأداة.",
+    privacyReset: "«إعادة تعيين بيانات العرض» تحذف التسجيلات الصوتية أيضًا.",
+
+    delete: "حذف التسجيل الصوتي",
+    deleteTitle: "حذف التسجيل الصوتي؟",
+    deleteBody:
+      "يُحذف الصوت من هذا الجهاز نهائيًا ولا يمكن استرجاعه. ملاحظات الأستاذ تبقى كما هي.",
+    deleteConfirm: "حذف",
+    deleteCancel: "إلغاء",
+
+    noneForTurn: "لم يُسجَّل هذا الدور صوتيًا.",
+    deletedNote: "حُذف التسجيل الصوتي لهذا الدور. الملاحظات باقية كما هي.",
+    partialNote: "التسجيل غير مكتمل: توقّف قبل نهاية الدور.",
+    missingTitle: "التسجيل غير موجود على هذا الجهاز",
+    missingBody:
+      "مُسحت بيانات المتصفح، أو سُجِّل الدور من جهاز آخر. الملاحظات باقية كما هي.",
+    loading: "يُحمَّل التسجيل…",
+    reasonUnsupported: "هذا المتصفح لا يشغّل هذا النوع من التسجيلات.",
+    reasonNoAudio: "لا يوجد تسجيل صوتي لهذا الدور.",
+  },
+
+  /**
+   * The passage itself. These are screen-reader labels on the Quran words, and
+   * they were the last English left in the interface — invisible on screen,
+   * which is exactly why they survived the translation sweep.
+   */
+  quran: {
+    markWordAria: (word: string) => `${word}. تسجيل خطأ على هذه الكلمة`,
+    changeMarkAria: (word: string) => `${word}. تغيير هذه الملاحظة أو إزالتها`,
+    /** Western digits: a screen reader reads them correctly in Arabic, and the
+     *  Arabic-Indic glyph on screen is a typographic choice, not a spoken one. */
+    endOfAyahAria: (n: number) => `نهاية الآية ${n}`,
   },
 
   demo: {

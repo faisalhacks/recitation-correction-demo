@@ -16,6 +16,7 @@
 import type { MistakeType } from "@/lib/eventLog";
 import { MISTAKE_META } from "@/lib/eventLog";
 import { getAyahs } from "@/lib/quran";
+import { t } from "@/lib/i18n";
 
 export type WordMark = {
   surah: number;
@@ -115,9 +116,11 @@ export function AyahText({
                 type="button"
                 onClick={() => onWordTap(surah, a.ayah, wordIndex)}
                 style={style}
-                aria-label={`${label}. ${
-                  mark ? "Change or remove this mark" : "Mark a mistake"
-                }`}
+                aria-label={
+                  mark
+                    ? t.quran.changeMarkAria(label)
+                    : t.quran.markWordAria(label)
+                }
                 className="px-[7px] py-[2px] rounded-[9px] inline-block transition-colors hover:bg-white/8 font-[inherit]"
               >
                 {text}
@@ -125,7 +128,7 @@ export function AyahText({
             );
           })}
           <span
-            aria-label={`End of ayah ${a.ayah}`}
+            aria-label={t.quran.endOfAyahAria(a.ayah)}
             className="inline-grid place-items-center w-[30px] h-[30px] mx-1 rounded-full border border-green text-green-bright shrink-0"
             style={{ fontSize: "17px" }}
           >

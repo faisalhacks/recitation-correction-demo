@@ -21,6 +21,7 @@ import { AuditLog } from "@/components/screens/teacher/AuditLog";
 import { LiveCorrection } from "@/components/screens/teacher/LiveCorrection";
 import { TeacherMeeting } from "@/components/screens/teacher/TeacherMeeting";
 import { RangePicker } from "@/components/screens/student/RangePicker";
+import { RecordingBar } from "@/components/recording/RecordingBar";
 import { PhoneFrame } from "@/components/shell/PhoneFrame";
 import { useSessionState } from "@/hooks/useSessionState";
 import { t } from "@/lib/i18n";
@@ -102,6 +103,19 @@ export default function TeacherRoute() {
 
   return (
     <PhoneFrame onReset={s.resetDemo}>
+      {/* Above the meeting and the correction overlay both, so the teacher
+          cannot navigate away from the fact that a student is being recorded.
+          There is no stop-disabled case: a teacher may always call time. */}
+      {s.recording.status === "recording" ? (
+        <RecordingBar
+          role="teacher"
+          studentName={active?.name ?? ""}
+          paused={s.recording.studentId ? s.muted[s.recording.studentId] !== false : false}
+          startedAt={s.recording.startedAt}
+          onStop={s.stopRecording}
+        />
+      ) : null}
+
       <TeacherMeeting
         participants={participants}
         speakerId={s.activeStudentId}
@@ -136,6 +150,11 @@ export default function TeacherRoute() {
             recType={active.recType}
             marks={s.liveMarks}
             startedAt={s.liveStartedAt}
+            activeStudentId={s.activeStudentId}
+            recording={s.recording}
+            recordedThisTurn={s.recordedThisTurn}
+            onRequestRecording={s.requestRecording}
+            onStopRecording={s.stopRecording}
             onAddMark={s.addMark}
             onRemoveMark={s.removeMark}
             onChangeRange={() => setView("range")}

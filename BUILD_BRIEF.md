@@ -92,7 +92,7 @@ JavaScript.
 | Range control | Student and teacher can both change it during a turn |
 | Mark visibility | Student sees marks only after the turn ends |
 | Audio/video | None, still — but the meeting is now drawn in full rather than stood in for. See §19. |
-| Audio recording | None in this version |
+| Audio recording | **Superseded by §20.** Teacher-initiated, student-consented, local-only |
 | AI detection | None. The demo only produces the labeled data |
 | Backend | None. localStorage plus BroadcastChannel between tabs |
 
@@ -272,7 +272,7 @@ fails, pick frontend-design from the official Anthropic list in `/plugin`.
 - [ ] Export downloads valid JSON.
 - [ ] Arabic text matches the source for the cached surahs.
 - [ ] No real names, logos or photos anywhere.
-- [ ] No mic or recording button anywhere.
+- [x] ~~No mic or recording button anywhere.~~ **Superseded by §20.** There is now one microphone that really opens, on the student's device, after the student agrees. Every other cloned media control is still inert and still says why.
 - [ ] Works on a phone at 360px width.
 
 ## 16. What I can honestly claim when sharing
@@ -354,3 +354,114 @@ boundaries; the turn in progress is added in the component. A running counter
 would have to be written back every second, and every write stringifies the
 whole log and broadcasts it to every open tab. `tests/meeting.test.ts` pins
 this down — those checks fail if a stored counter is ever reintroduced.
+
+
+---
+
+## §20 Amendment: the recitation is recorded, with the student's consent
+
+This supersedes the "Audio recording | None in this version" row in §4, the §15
+checklist line "No mic or recording button anywhere", and the sentence in §19
+that said nothing was added that captures media. Those were true when written.
+They are not true now.
+
+### What changed
+
+A turn can be recorded. The teacher asks; the student's own device captures;
+the audio stays in that browser. The point is not the audio on its own — it is
+that the audio and the teacher's per-word mistake marks share a clock, so the
+export is **recitation audio with per-word labels timecoded into it**. That is
+the training data §16 says this demo exists to make the case for, and until now
+the demo could only show the labels half of it.
+
+### Who records whom, and why it had to be this way
+
+There is no media server and no audio transport between the two tabs, so the
+teacher's tab cannot receive the student's microphone. The teacher's control
+writes a request to the log; the student's tab is the only thing that captures.
+The teacher never hears the recitation live from their screen, and the interface
+says so rather than letting them assume they are monitoring it.
+
+The two tabs do share one thing: they are same-origin in the same browser
+profile, which is the precondition for `BroadcastChannel` to work at all. So
+IndexedDB is shared, and the teacher's tab *can* read a finished clip for
+export. In a real deployment those are two devices and this would not hold. The
+export manifest therefore records `"clock": "single-device"`, because the exact
+offsets below depend on both sides reading the same system clock.
+
+### Consent
+
+- **Per turn, every turn.** Never remembered, never session-wide. A child who
+  agreed once under a teacher's eye has not agreed to ambient recording.
+- **Accept and decline carry equal weight** — same variant, same width, no
+  default, no praise for agreeing, no warning colour for refusing.
+- **Dismissing the prompt is neither yes nor no.** The request lapses.
+- **A refusal never carries its reason into the log.** `rec_consent` holds a
+  bare boolean. The teacher reads the entire log in the audit screen, so a
+  reason field would tell them whether the student chose not to be recorded or
+  whether their browser blocked the microphone — and a child who agrees on
+  screen then hesitates at the browser prompt would be exposed to the adult who
+  asked. The teacher sees one outcome: not recorded. The specific reason stays
+  in local component state on the student's device, where it is used to tell
+  *them* what to do next. See `RecDenial` in `lib/eventLog.ts`.
+- **The student can stop at any time**, in one tap, and the control is never
+  disabled.
+
+### What the consent screen promises, and why it is worded that way
+
+It says the recording is kept on the device and sent to no server — true — and
+that **the teacher can export it together with their notes**. That second line
+exists because the export bundles the audio, and the teacher is who exports. An
+earlier draft of this copy said the audio never reaches the teacher. That would
+have been a consent screen misstating where a child's voice can go, which is
+worse than having no consent screen.
+
+Guardian consent is not modelled. A real deployment needs it arranged by the
+halaqah outside the app, and the per-turn tap is in addition to that, never
+instead of it.
+
+### Audio never enters the event log
+
+`writeLog` JSON-stringifies the whole log on every write and broadcasts it to
+every open tab. A single five-minute recording as base64 is about 3 MB, so every
+later mark would rewrite megabytes, blow the localStorage quota, and hit a
+`catch` that fails silently — the tab would keep working while nothing
+persisted. The log carries an id and measurements; the bytes live in IndexedDB
+(`lib/recordings.ts`), written in three-second chunks so a crash or a closed tab
+loses at most three seconds instead of the whole clip.
+
+### The offset is measured from the tap, not from the saved mark
+
+A mark event is appended when the teacher presses Save — after they have chosen
+a mistake type and possibly typed a note. That is seconds after they heard the
+word. So `MarkEvent` carries `tappedAt`, captured when the word was tapped, and
+the audio offset is derived from that. Deriving it from the event's own
+timestamp would smear every label by however long the teacher deliberated.
+
+The offset is **derived, never stored** — it is `tappedAt` minus the recording's
+start. Storing the join would bake in whatever was believed at that moment and
+it could never be corrected. This is the same rule §19 already pins for floor
+time, and `tests/recording.test.ts` fails if a stored offset reappears.
+
+### What the offset honestly is
+
+It is when the teacher tapped. The word was spoken a reaction time earlier,
+roughly half a second to two seconds. These are **search anchors, not word
+boundaries**, and the export says so in an `offsetSemantics` field and ships a
+`suggestedWindowMs` per mark. The student-facing summary says the positions are
+approximate for the same reason. §16's claim should read "teacher-tap anchors",
+not "aligned labels".
+
+### Capture settings, and why they are unusual
+
+`echoCancellation`, `noiseSuppression` and `autoGainControl` are all **off**, and
+capture is single-channel. There is no remote audio to cancel, and the browser's
+speech processing destroys exactly the nasalisation, elongation and breath
+detail that tajwid judgements are about. A processed signal would be useless for
+the thing this bundle exists to produce.
+
+### What is still not here
+
+No AI detection, no voice analysis of any kind, no upload, no server, no
+transport between participants, and no camera. A voice is biometric; §4's "AI
+detection: None" still holds.

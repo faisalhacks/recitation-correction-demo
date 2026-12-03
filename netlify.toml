@@ -1,17 +1,27 @@
-# Netlify deployment for a Next.js 16 App Router project.
+# Netlify deployment.
 #
-# The Next.js runtime plugin is what makes `.next` servable on Netlify; naming
-# it here means Netlify installs it automatically, so the site needs no
-# manual plugin setup in the dashboard.
+# This project builds to a static export (`output: "export"` in
+# next.config.ts), so Netlify serves plain files and needs no Next.js runtime
+# plugin — the plugin that used to be named here existed to make a server
+# render `.next`, and there is no server render left to make.
+#
+# `basePath` is deliberately NOT set for this build. Netlify serves from the
+# root, and the GitHub Pages build opts into its repository subpath through the
+# GITHUB_PAGES environment variable instead.
 
 [build]
   command = "npm run build"
-  publish = ".next"
+  publish = "out"
 
 [build.environment]
   # Next 16 requires Node 20.9+. Pinned so a change to Netlify's default
-  # can't move the build out from under the project.
+  # cannot move the build out from under the project.
   NODE_VERSION = "22"
 
-[[plugins]]
-  package = "@netlify/plugin-nextjs"
+# The microphone needs a secure context. Netlify serves HTTPS, so recording
+# works on the deployed demo exactly as it does on localhost — this header
+# block exists to keep that explicit rather than accidental.
+[[headers]]
+  for = "/*"
+  [headers.values]
+    Permissions-Policy = "microphone=(self)"
